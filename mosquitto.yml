@@ -1,0 +1,126 @@
+---
+- name: 部署 Mosquitto MQTT 服务器
+  hosts: mqtt_servers
+  become: yes
+  vars:
+    # 证书参数
+    cert_country: "CN"
+    cert_state: "Beijing"
+    cert_city: "Beijing"
+    cert_organization: "MQTT-Organization"
+    cert_organizational_unit: "MQTT-Unit"
+    cert_ca_cn: "MQTT-CA"
+    cert_server_cn: "10.38.245.92"
+    cert_client_cn: "10.38.211.67"
+    cert_days: 365
+    cert_key_size: 4096
+    cert_digest: "sha256"
+  tasks:
+    - name: 更新系统
+      apt:
+        update_cache: yes
+        upgrade: yes
+
+    - name: 安装 Mosquitto 和 OpenSSL
+      apt:
+        name:
+          - mosquitto
+          - mosquitto-clients
+          - openssl
+        state: present
+
+    - name: 创建证书目录
+      file:
+        path: /etc/mosquitto/certs
+        state: directory
+        owner: mosquitto
+        group: mosquitto
+        mode: '0755'
+
+    - name: 生成 CA 私钥
+      command: openssl genrsa -out /etc/mosquitto/certs/ca.key {{ cert_key_size }}
+      args:
+        creates: /etc/mosquitto/certs/ca.key
+
+    - name: 生成 CA 证书
+      command: openssl req -x509 -new -nodes -key /etc/mosquitto/certs/ca.key -{{ cert_digest }} -days {{ cert_days }} -out /etc/mosquitto/certs/ca.crt -subj "/C={{ cert_country }}/ST={{ cert_state }}/L={{ cert_city }}/O={{ cert_organization }}/OU={{ cert_organizational_unit }}/CN={{ cert_ca_cn }}"
+      args:
+        creates: /etc/mosquitto/certs/ca.crt
+
+    - name: 生成服务器私钥
+      command: openssl genrsa -out /etc/mosquitto/certs/server.key {{ cert_key_size }}
+      args:
+        creates: /etc/mosquitto/certs/server.key
+
+    - name: 生成服务器证书签名请求
+      command: openssl req -new -key /etc/mosquitto/certs/server.key -out /etc/mosquitto/certs/server.csr -subj "/C={{ cert_country }}/ST={{ cert_state }}/L={{ cert_city }}/O={{ cert_organization }}/OU={{ cert_organizational_unit }}/CN={{ cert_server_cn }}"
+      args:
+        creates: /etc/mosquitto/certs/server.csr
+
+    - name: 生成服务器证书
+      command: openssl x509 -req -in /etc/mosquitto/certs/server.csr -CA /etc/mosquitto/certs/ca.crt -CAkey /etc/mosquitto/certs/ca.key -CAcreateserial -out /etc/mosquitto/certs/server.crt -days {{ cert_days }} -{{ cert_digest }}
+      args:
+        creates: /etc/mosquitto/certs/server.crt
+
+    - name: 生成客户端私钥
+      tags: client-cert
+      command: openssl genrsa -out /etc/mosquitto/certs/client.key {{ cert_key_size }}
+      args:
+        creates: /etc/mosquitto/certs/client.key
+
+    - name: 生成客户端证书签名请求
+      tags: client-cert
+      command: openssl req -new -key /etc/mosquitto/certs/client.key -out /etc/mosquitto/certs/client.csr -subj "/C={{ cert_country }}/ST={{ cert_state }}/L={{ cert_city }}/O={{ cert_organization }}/OU={{ cert_organizational_unit }}/CN={{ cert_client_cn }}"
+      args:
+        creates: /etc/mosquitto/certs/client.csr
+
+    - name: 生成客户端证书
+      tags: client-cert
+      command: openssl x509 -req -in /etc/mosquitto/certs/client.csr -CA /etc/mosquitto/certs/ca.crt -CAkey /etc/mosquitto/certs/ca.key -CAcreateserial -out /etc/mosquitto/certs/client.crt -days {{ cert_days }} -{{ cert_digest }}
+      args:
+        creates: /etc/mosquitto/certs/client.crt
+
+    - name: 配置 Mosquitto
+      copy:
+        src: mosquitto.conf
+        dest: /etc/mosquitto/mosquitto.conf
+        owner: mosquitto
+        group: mosquitto
+        mode: '0644'
+      notify: 重启 Mosquitto
+
+    - name: 设置证书文件权限
+      file:
+        path: /etc/mosquitto/certs
+        owner: mosquitto
+        group: mosquitto
+        mode: '0755'
+        recurse: yes
+
+    - name: 创建 Mosquitto 用户并设置密码
+      command: mosquitto_passwd -c /etc/mosquitto/passwd admin admin
+      args:
+        creates: /etc/mosquitto/passwd
+
+    - name: 验证证书文件
+      stat:
+        path: "{{ item }}"
+      register: cert_files
+      loop:
+        - /etc/mosquitto/certs/ca.crt
+        - /etc/mosquitto/certs/server.crt
+        - /etc/mosquitto/certs/server.key
+        - /etc/mosquitto/certs/client.crt
+        - /etc/mosquitto/certs/client.key
+
+    - name: 启动 Mosquitto 服务
+      service:
+        name: mosquitto
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: 重启 Mosquitto
+      service:
+        name: mosquitto
+        state: restarted
